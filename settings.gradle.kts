@@ -15,3 +15,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "openwakeword-android"
 include(":openwakeword")
+include(":app")
