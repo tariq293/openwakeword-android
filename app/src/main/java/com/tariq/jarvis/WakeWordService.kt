@@ -9,21 +9,30 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.openwakeword.OpenWakeWord
+import java.util.Locale
 
 class WakeWordService : Service() {
 
     private var detector: OpenWakeWord? = null
     private var speechRecognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+
     private val handler = Handler(Looper.getMainLooper())
+
+    private var ttsReady = false
+    private var pendingAnswer: String? = null
 
     companion object {
         private const val CHANNEL_ID = "jarvis_wake_channel"
@@ -34,6 +43,21 @@ class WakeWordService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val result = tts?.setLanguage(Locale("en", "IN"))
+                ttsReady = result != TextToSpeech.LANG_MISSING_DATA &&
+                    result != TextToSpeech.LANG_NOT_SUPPORTED
+
+                if (ttsReady) {
+                    pendingAnswer?.let {
+                        pendingAnswer = null
+                        speakAnswer(it)
+                    }
+                }
+            }
+        }
     }
 
     override fun onStartCommand(
@@ -79,11 +103,12 @@ class WakeWordService : Service() {
             handler.post {
                 Log.d(TAG, "Hey Jarvis detected!")
 
+                detector?.stop()
+
                 updateNotification(
                     "Hey Jarvis detected! Speak your command..."
                 )
 
-                detector?.stop()
                 startCommandListening()
             }
         }
@@ -92,19 +117,18 @@ class WakeWordService : Service() {
     private fun startCommandListening() {
 
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            updateNotification("Speech recognition is unavailable")
+            updateNotification("Speech recognition unavailable")
             resumeWakeWord()
             return
         }
 
         speechRecognizer?.destroy()
-
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
 
         speechRecognizer?.setRecognitionListener(
             object : RecognitionListener {
 
-                override fun onReadyForSpeech(params: android.os.Bundle?) {
+                override fun onReadyForSpeech(params: Bundle?) {
                     updateNotification("I'm listening. Speak now...")
                 }
 
@@ -115,7 +139,7 @@ class WakeWordService : Service() {
                 override fun onBufferReceived(buffer: ByteArray?) {}
 
                 override fun onEndOfSpeech() {
-                    updateNotification("Processing your command...")
+                    updateNotification("Thinking... Jarvis AI is working")
                 }
 
                 override fun onError(error: Int) {
@@ -124,31 +148,32 @@ class WakeWordService : Service() {
                     resumeWakeWord()
                 }
 
-                override fun onResults(results: android.os.Bundle?) {
+                override fun onResults(results: Bundle?) {
                     val matches = results?.getStringArrayList(
                         SpeechRecognizer.RESULTS_RECOGNITION
                     )
 
                     val command = matches?.firstOrNull()
 
-                    if (!command.isNullOrBlank()) {
-                        Log.d(TAG, "Command: $command")
-                        updateNotification("You said: $command")
-                    } else {
+                    if (command.isNullOrBlank()) {
                         updateNotification("No command detected. Try again.")
+                        resumeWakeWord()
+                        return
                     }
 
-                    resumeWakeWord()
+                    updateNotification("You said: $command")
+
+                    AiClient.ask(applicationContext, command) { answer ->
+                        handler.post {
+                            Log.d(TAG, "AI answer: $answer")
+                            speakAnswer(answer)
+                        }
+                    }
                 }
 
-                override fun onPartialResults(
-                    partialResults: android.os.Bundle?
-                ) {}
+                override fun onPartialResults(partialResults: Bundle?) {}
 
-                override fun onEvent(
-                    eventType: Int,
-                    params: android.os.Bundle?
-                ) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
             }
         )
 
@@ -162,6 +187,45 @@ class WakeWordService : Service() {
         }
 
         speechRecognizer?.startListening(intent)
+    }
+
+    private fun speakAnswer(answer: String) {
+        updateNotification("Jarvis: $answer")
+
+        if (!ttsReady) {
+            pendingAnswer = answer
+            return
+        }
+
+        tts?.setOnUtteranceProgressListener(
+            object : UtteranceProgressListener() {
+
+                override fun onStart(utteranceId: String?) {}
+
+                override fun onDone(utteranceId: String?) {
+                    handler.post {
+                        resumeWakeWord()
+                    }
+                }
+
+                override fun onError(utteranceId: String?) {
+                    handler.post {
+                        resumeWakeWord()
+                    }
+                }
+            }
+        )
+
+        val result = tts?.speak(
+            answer,
+            TextToSpeech.QUEUE_FLUSH,
+            null,
+            "jarvis_reply"
+        )
+
+        if (result == TextToSpeech.ERROR) {
+            resumeWakeWord()
+        }
     }
 
     private fun resumeWakeWord() {
@@ -221,12 +285,17 @@ class WakeWordService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+
         detector?.stop()
         detector?.release()
         detector = null
 
         speechRecognizer?.destroy()
         speechRecognizer = null
+
+        tts?.stop()
+        tts?.shutdown()
+        tts = null
 
         super.onDestroy()
     }
