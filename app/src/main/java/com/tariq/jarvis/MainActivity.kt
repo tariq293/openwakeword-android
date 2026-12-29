@@ -6,7 +6,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -17,16 +19,14 @@ import androidx.core.content.ContextCompat
 class MainActivity : ComponentActivity() {
 
     private lateinit var statusText: TextView
+    private lateinit var apiKeyInput: EditText
 
     private val permissionLauncher =
         registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
-        ) { permissions: Map<String, Boolean> ->
+        ) { permissions ->
 
-            val audioGranted =
-                permissions[Manifest.permission.RECORD_AUDIO] == true
-
-            if (audioGranted) {
+            if (permissions[Manifest.permission.RECORD_AUDIO] == true) {
                 startJarvis()
             } else {
                 statusText.text = "Microphone permission required"
@@ -41,9 +41,52 @@ class MainActivity : ComponentActivity() {
             setPadding(40, 80, 40, 40)
         }
 
+        val heading = TextView(this).apply {
+            text = "Jarvis AI"
+            textSize = 28f
+        }
+
+        apiKeyInput = EditText(this).apply {
+            hint = "Enter your FreeModel API Key"
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+
+        val saveButton = Button(this).apply {
+            text = "Save API Key"
+            setOnClickListener {
+                val key = apiKeyInput.text.toString().trim()
+
+                if (key.isBlank()) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Please enter your API key",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    try {
+                        ApiKeyStore.save(this@MainActivity, key)
+                        apiKeyInput.text.clear()
+                        statusText.text = "API Key saved securely"
+                        Toast.makeText(
+                            this@MainActivity,
+                            "API Key saved!",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } catch (e: Exception) {
+                        statusText.text = "Could not save API key"
+                    }
+                }
+            }
+        }
+
         statusText = TextView(this).apply {
-            text = "Jarvis AI is ready"
-            textSize = 22f
+            text = if (ApiKeyStore.get(this@MainActivity) != null) {
+                "API Key is saved"
+            } else {
+                "API Key not saved yet"
+            }
+            textSize = 16f
         }
 
         val startButton = Button(this).apply {
@@ -53,6 +96,9 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        layout.addView(heading)
+        layout.addView(apiKeyInput)
+        layout.addView(saveButton)
         layout.addView(statusText)
         layout.addView(startButton)
 
